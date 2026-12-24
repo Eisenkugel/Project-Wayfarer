@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wayfarer</title>
+<meta name="claude:search" content="Wayfarer is a single-player fantasy RPG played on a map that follows your location or your taps. Build a classless hero, fight patrolling enemies, open chests and level up.">
+<style>
+:root{box-sizing:border-box;--bg:#e9e1c6;--ink:#1f2b22;--accent:#7a2e3b;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1c2620;--ink:#ece5cc;--accent:#d9909a}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#1c2620;--ink:#ece5cc;--accent:#d9909a}
+*{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 Georgia,serif;display:flex;flex-direction:column}
+header,footer{padding:8px 12px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+canvas{flex:1;width:100%;min-height:0;touch-action:none}
+button,input,select{font:inherit;color:var(--ink);background:var(--bg);border:2px solid var(--ink);border-radius:4px;padding:8px 12px}
+button:disabled{opacity:.4}
+#modal{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;padding:16px}
+#box{background:var(--bg);border:3px double var(--accent);padding:16px;width:100%;max-width:380px;max-height:90%;overflow:auto}
+h2{margin:0 0 8px;color:var(--accent)}
+.row{display:flex;justify-content:space-between;align-items:center;margin:6px 0;gap:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fig{position:relative}
+.fig svg{animation:idle 1.2s ease-in-out infinite;transform-origin:50% 100%}
+#foe svg{animation-delay:-.6s}
+.wp{transform-origin:11px 9px}
+.strike{animation:strike .45s}.strike .wp{animation:swing .45s}
+.lunge{animation:lunge .45s}.cast{animation:cast .45s}.hurt{animation:hurt .45s}
+.slash::after,.burst::after{content:'';position:absolute;left:0;top:50%;width:100%;height:8px;background:#fff;box-shadow:0 0 8px #ffd23f;transform:rotate(-45deg);animation:fade .45s forwards}
+.burst::after{top:5%;left:5%;width:90%;height:90%;border-radius:50%;background:#ff8a2a}
+@keyframes idle{50%{transform:translateY(-4px) rotate(3deg)}}
+@keyframes swing{30%{transform:rotate(-60deg)}65%{transform:rotate(100deg)}}
+@keyframes strike{50%{transform:translate(45px,-35px)}}
+@keyframes lunge{50%{transform:translate(-45px,35px) scale(1.15)}}
+@keyframes cast{50%{transform:scale(1.15);box-shadow:0 0 24px 10px #7fe0ff}}
+@keyframes hurt{20%,60%{transform:translateX(-10px);filter:brightness(2)}40%,80%{transform:translateX(10px)}}
+@keyframes fade{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){.fig svg{animation:none}}
+#modal.battle{padding:0;background:var(--bg)}
+.battle #box{height:100%;max-height:100%;max-width:480px;border:0;display:flex;flex-direction:column;padding-top:calc(16px + env(safe-area-inset-top,0px));padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+.arena{flex:1;display:flex;flex-direction:column;justify-content:space-around;min-height:260px}
+.side{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.info{flex:1}.info meter{width:100%;height:16px}
+.fig{font-size:56px;width:110px;height:110px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#8cae68;border-bottom:8px solid #4f7048;flex:none}
+</style></head><body>
+<header><span id="hud"></span><button id="heroBtn">Hero</button></header>
+<canvas id="map" aria-label="World map. Tap to walk in test mode."></canvas>
+<footer><span id="msg">Tap the map to walk.</span><button id="gpsBtn">Use GPS</button></footer>
+<div id="modal"><div id="box"></div></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('map'),ctx=cv.getContext('2d');
+const STATS=['Strength','Magic','Agility','Health'];
+const WEAPONS={Sword:'Strength',Staff:'Magic',Bow:'Agility',Axe:'Strength'};
+let hero=null,pos={x:0,y:0},target={x:0,y:0},gps=false,origin=null,busy=true,fight=null,safe=0;
+const foes=new Map();
+try{hero=JSON.parse(localStorage.getItem('wayfarer'))}catch(e){}
+const save=()=>{try{localStorage.setItem('wayfarer',JSON.stringify(hero))}catch(e){}};
+const maxHp=()=>30+hero.s.Health*8,maxMp=()=>10+hero.s.Magic*4;
+const rnd=n=>Math.floor(Math.random()*n);
+function hash(x,y,k=0){let h=Math.imul(x|0,374761393)^Math.imul(y|0,668265263)^Math.imul(k+1,1442695041);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+function noise(x,y,k){const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),
+a=hash(i,j,k),b=hash(i+1,j,k),c=hash(i,j+1,k),d=hash(i+1,j+1,k);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+
+function open(html){busy=true;$('modal').className='';$('box').innerHTML=html;$('modal').style.display='flex'}
+function close(){busy=false;$('modal').style.display='none';hud()}
+function say(t){$('msg').textContent=t}
+function hud(){if(hero)$('hud').textContent=`${hero.name}, level ${hero.lvl}. HP ${hero.hp}/${maxHp()} MP ${hero.mp}/${maxMp()}`}
+
+function create(){
+ const d={name:'',colour:'#7a2e3b',weapon:'Sword',s:{Strength:1,Magic:1,Agility:1,Health:1}};let pts=8;
+ const draw=()=>{open(`<h2>Create your hero</h2>
+ <div class="row"><input id="nm" placeholder="Name" maxlength="14" aria-label="Name"><input id="col" type="color" value="${d.colour}" aria-label="Cloak colour"></div>
+ <div class="row">Weapon<select id="wp">${Object.keys(WEAPONS).map(w=>`<option ${w==d.weapon?'selected':''}>${w}</option>`).join('')}</select></div>
+ <p>Points left: ${pts}. Any mix works.</p>
+ ${STATS.map(n=>`<div class="row"><span>${n}: ${d.s[n]}</span><span><button data-s="${n}" data-v="-1" aria-label="Lower ${n}">−</button> <button data-s="${n}" data-v="1" aria-label="Raise ${n}">+</button></span></div>`).join('')}
+ <button id="go">Begin adventure</button>`);
+ $('nm').value=d.name;$('nm').oninput=e=>d.name=e.target.value;$('col').oninput=e=>d.colour=e.target.value;$('wp').onchange=e=>d.weapon=e.target.value;
+ $('box').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{const n=b.dataset.s,v=+b.dataset.v;if(v>0?pts>0:d.s[n]>1){d.s[n]+=v;pts-=v;draw()}});
+ $('go').onclick=()=>{hero={...d,name:d.name.trim()||'Wayfarer',lvl:1,xp:0,pts,gear:0,armour:0,potions:3,opened:{}};hero.hp=maxHp();hero.mp=maxMp();save();close()}};
+ draw()}
+
+function sheet(){open(`<h2>${'Your hero'}</h2><p>${hero.weapon} +${hero.gear}, armour +${hero.armour}, ${hero.potions} potions.<br>XP ${hero.xp}/${hero.lvl*30}. Unspent points: ${hero.pts}</p>
+ ${STATS.map(n=>`<div class="row"><span>${n}: ${hero.s[n]}</span><button data-s="${n}" ${hero.pts?'':'disabled'} aria-label="Raise ${n}">+</button></div>`).join('')}
+ <div class="row">Weapon<select id="wp">${Object.keys(WEAPONS).map(w=>`<option ${w==hero.weapon?'selected':''}>${w}</option>`).join('')}</select></div>
+ <div class="row"><button id="ok">Close</button><button id="new">New hero</button></div>`);
+ $('box').querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{hero.s[b.dataset.s]++;hero.pts--;save();sheet()});
+ $('wp').onchange=e=>{hero.weapon=e.target.value;save()};$('ok').onclick=close;
+ $('new').onclick=()=>{$('new').textContent='Tap again to erase';$('new').onclick=create}}
+
+function battle(f){
+ const L=hero.lvl,type=f.type;
+ const max={Goblin:24,Wolf:30,Skeleton:40}[type]+L*7;
+ fight={f,type,max,hp:max,atk:{Goblin:6,Wolf:8,Skeleton:9}[type]+L*2,log:`A ${type.toLowerCase()} attacks.`};turn()}
+// Pixel art: each entry is [x, y, width, height, colour] on a 16 by 16 grid. C is the cloak colour.
+const SK='#e8b88a',DK='#2b2118',ST='#c9d1d6',WD='#7a5230',GR='#6fa33a',FU='#7d7f86',BN='#eee8d5';
+const ART={
+ Hero:[[5,1,6,2,WD],[4,2,2,4,WD],[6,3,5,4,SK],[9,4,1,1,DK],[4,7,7,5,'C'],[3,8,2,5,'C'],[6,10,5,1,DK],[10,8,3,2,SK],[5,12,2,3,DK],[9,12,2,3,DK],[5,15,3,1,WD],[9,15,3,1,WD]],
+ Sword:[[12,1,2,7,ST],[11,8,4,1,'#d9a520'],[12,9,2,2,WD]],
+ Staff:[[13,3,1,12,WD],[12,1,3,3,'#5ad1e6']],
+ Axe:[[12,2,1,12,WD],[13,2,3,5,ST]],
+ Bow:[[13,2,1,2,WD],[14,4,1,8,WD],[13,12,1,2,WD],[12,3,1,10,BN]],
+ Goblin:[[1,3,3,2,GR],[12,3,3,2,GR],[4,2,8,6,GR],[5,4,2,1,'#ffd23f'],[9,4,2,1,'#ffd23f'],[6,6,4,1,DK],[5,8,6,4,WD],[3,8,2,4,GR],[11,8,2,4,GR],[1,5,2,7,ST],[5,12,2,3,GR],[9,12,2,3,GR]],
+ Wolf:[[2,3,1,2,FU],[5,3,1,2,FU],[1,5,6,4,FU],[0,8,3,2,FU],[0,8,1,1,DK],[3,6,1,1,'#ffd23f'],[5,8,9,4,FU],[13,5,2,4,FU],[6,11,6,1,'#b8bac0'],[5,12,2,3,FU],[8,12,1,3,DK],[12,12,2,3,FU]],
+ Skeleton:[[5,1,6,5,BN],[6,3,1,2,DK],[9,3,1,2,DK],[6,6,4,1,BN],[7,7,2,6,BN],[5,8,6,1,BN],[5,10,6,1,BN],[3,8,2,5,BN],[11,8,2,4,BN],[2,6,1,9,ST],[5,12,6,1,BN],[5,13,1,3,BN],[10,13,1,3,BN]]};
+const rects=(a,c)=>a.map(([x,y,w,h,f])=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${f=='C'?c:f}"/>`).join('');
+const sprite=(a,c,wp=[])=>`<svg viewBox="0 0 16 16" width="96" height="96" overflow="visible" shape-rendering="crispEdges" aria-hidden="true">${rects(a,c)}<g class="wp">${rects(wp,c)}</g></svg>`;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function anim(id,cls,ms=450){const el=$(id);el.classList.add(...cls.split(' '));await wait(ms);el.classList.remove(...cls.split(' '))}
+function turn(){const F=fight;open(`<div class="arena">
+ <div class="side"><div class="info"><b>${F.type}</b><meter max="${F.max}" value="${F.hp}"></meter>HP ${F.hp}/${F.max}</div><div class="fig" id="foe">${sprite(ART[F.type])}</div></div>
+ <div class="side"><div class="fig" id="me">${sprite(ART.Hero,hero.colour,ART[hero.weapon])}</div><div class="info"><b id="who"></b><meter max="${maxHp()}" value="${hero.hp}"></meter>HP ${hero.hp}/${maxHp()}, MP ${hero.mp}/${maxMp()}</div></div></div>
+ <p aria-live="polite">${F.log}</p>
+ <div class="grid">${F.menu?`<button data-a="fire">Fireball (6 MP)</button><button data-a="rock">Boulder (8 MP)</button><button data-a="heal">Heal (6 MP)</button><button data-a="back">Back</button>`:`<button data-a="hit">Attack</button><button data-a="abil">Abilities</button><button data-a="pot">Potion (${hero.potions})</button><button data-a="run">Flee</button>`}</div>`);
+ $('modal').className='battle';$('who').textContent=hero.name;$('me').style.borderColor=hero.colour;
+ $('box').querySelectorAll('[data-a]').forEach(b=>{b.disabled=!!F.locked;b.onclick=()=>act(b.dataset.a)})}
+async function act(a){
+ if(fight.locked)return;
+ if(a=='abil'||a=='back'){fight.menu=a=='abil';return turn()}
+ const F=fight,s=hero.s,cost={fire:6,rock:8,heal:6}[a]||0;
+ if(cost>hero.mp){F.log='Not enough MP.';return turn()}
+ if(a=='pot'&&!hero.potions){F.log='No potions left.';return turn()}
+ hero.mp-=cost;F.menu=false;let dmg=0;
+ if(a=='run'){safe=Date.now()+15000;close();say('You got away.');return save()}
+ if(a=='hit'){dmg=Math.round(4+s[WEAPONS[hero.weapon]]*1.8+s.Magic*.6+hero.gear+rnd(4));if(Math.random()<s.Agility*.03)dmg*=2}
+ if(a=='fire')dmg=Math.round(7+s.Magic*2.4+rnd(5));
+ if(a=='rock')dmg=Math.round(8+s.Strength*1.5+s.Magic*1.5+rnd(6));
+ let note=dmg?`You deal ${dmg}.`:'';
+ if(a=='heal'){hero.hp=Math.min(maxHp(),hero.hp+12+s.Magic*3);note='You heal.'}
+ if(a=='pot'){hero.potions--;hero.hp=Math.min(maxHp(),hero.hp+30);note='You drink a potion.'}
+ F.locked=true;turn();
+ if(dmg){await anim('me',a=='hit'?'strike':'cast');await anim('foe',a=='hit'?'hurt slash':'hurt burst')}
+ else await anim('me','cast');
+ F.hp=Math.max(0,F.hp-dmg);F.log=note;turn();await wait(700);
+ if(F.hp<=0)return win();
+ F.log=`The ${F.type.toLowerCase()} attacks!`;turn();
+ await anim('foe','lunge');await anim('me','hurt slash');
+ const hurt=Math.max(1,F.atk+rnd(4)-hero.armour-Math.floor(s.Agility/3));hero.hp=Math.max(0,hero.hp-hurt);
+ if(hero.hp<=0){hero.hp=maxHp();hero.mp=maxMp();safe=Date.now()+30000;save();open(`<h2>You were knocked out</h2><p>You wake rested, with nothing lost.</p><button id="ok">Keep going</button>`);$('ok').onclick=close;return}
+ F.log=`The ${F.type.toLowerCase()} hits for ${hurt}.`;F.locked=false;save();turn()}
+function win(){
+ const F=fight;F.f.dead=Date.now();let t=`You gain ${15+hero.lvl*2} XP.`;hero.xp+=15+hero.lvl*2;
+ while(hero.lvl<10&&hero.xp>=hero.lvl*30){hero.xp-=hero.lvl*30;hero.lvl++;hero.pts+=3;hero.hp=maxHp();hero.mp=maxMp();t+=` Level ${hero.lvl}! Spend 3 points under Hero.`}
+ hero.mp=Math.min(maxMp(),hero.mp+4);if(Math.random()<.3){hero.potions++;t+=' You find a potion.'}
+ save();open(`<h2>${F.type} defeated</h2><p>${t}</p><button id="ok">Keep going</button>`);$('ok').onclick=close}
+
+// World: each 70 m cell always holds the same thing
+function cell(i,j){const k=i+','+j;if(foes.has(k))return foes.get(k);
+ const r=hash(i,j,7),o={k,x:(i+.2+hash(i,j,8)*.6)*70,y:(j+.2+hash(i,j,9)*.6)*70,dead:0};
+ if(r<.45){o.type=['Goblin','Wolf','Skeleton'][Math.floor(hash(i,j,10)*3)];o.px=o.x;o.py=o.y;o.a=r*14}
+ else if(r<.55)o.type='Chest';else if(r<.6)o.type='Tavern';
+ foes.set(k,o);return o}
+function nearby(){const out=[],ci=Math.floor(pos.x/70),cj=Math.floor(pos.y/70);for(let i=ci-3;i<=ci+3;i++)for(let j=cj-5;j<=cj+5;j++){const o=cell(i,j);if(o.type)out.push(o)}return out}
+const isFoe=o=>o.px!==undefined;
+function update(dt){
+ const dx=target.x-pos.x,dy=target.y-pos.y,d=Math.hypot(dx,dy),step=Math.min(d,15*dt);
+ if(d>500&&gps)pos={...target};else if(d>.1){pos.x+=dx/d*step;pos.y+=dy/d*step}
+ for(const o of nearby()){if(!isFoe(o)||Date.now()-o.dead<300000)continue;
+  const near=Math.hypot(pos.x-o.px,pos.y-o.py),chase=near<25&&Date.now()>safe&&Math.hypot(o.px-o.x,o.py-o.y)<45;
+  if(!chase)o.a+=dt*.3;
+  const gx=chase?pos.x:o.x+Math.cos(o.a)*18,gy=chase?pos.y:o.y+Math.sin(o.a)*18,gd=Math.hypot(gx-o.px,gy-o.py),m=Math.min(gd,(chase?3:6)*dt);
+  if(gd>0){o.px+=(gx-o.px)/gd*m;o.py+=(gy-o.py)/gd*m}
+  if(near<15&&Date.now()>safe){target={...pos};battle(o);return}}}
+function tap(o){
+ if(Math.hypot(pos.x-(o.px??o.x),pos.y-(o.py??o.y))>30)return false;
+ if(isFoe(o)){if(Date.now()-o.dead<300000)return false;battle(o)}
+ else if(o.type=='Tavern'){hero.hp=maxHp();hero.mp=maxMp();save();hud();say('You rest at the tavern. HP and MP restored.')}
+ else{if(Date.now()-(hero.opened[o.k]||0)<86400000){say('This chest is empty until tomorrow.');return true}
+  hero.opened[o.k]=Date.now();const r=rnd(3);if(r==0)hero.gear+=1;else if(r==1)hero.armour+=1;else hero.potions+=2;
+  save();say('Chest: '+['weapon power +1','armour +1','2 potions'][r]+'.')}
+ return true}
+
+const S=3;
+function draw(){
+ const w=cv.clientWidth,h=cv.clientHeight;if(cv.width!=w||cv.height!=h){cv.width=w;cv.height=h}
+ const sx=x=>w/2+(x-pos.x)*S,sy=y=>h/2-(y-pos.y)*S;
+ for(let i=Math.floor((pos.x-w/6)/10);i<=(pos.x+w/6)/10;i++)for(let j=Math.floor((pos.y-h/6)/10);j<=(pos.y+h/6)/10;j++){
+  const e=noise(i/14,j/14,1),t=noise(i/8,j/8,2),path=Math.abs(noise(i/11,j/11,3)-.5)<.035,
+  kind=path?'path':e>.74?'mount':e>.6?'hill':t>.58?'forest':'grass',x=sx(i*10),y=sy(j*10+10);
+  ctx.fillStyle={path:'#b89564',mount:'#8d8f8a',hill:'#97a35c',forest:'#4f7048',grass:'#8cae68'}[kind];ctx.fillRect(x,y,31,31);
+  if(kind=='forest'||kind=='mount'){ctx.fillStyle=kind=='forest'?'#2f4d35':'#676a68';ctx.beginPath();ctx.moveTo(x+15,y+4);ctx.lineTo(x+27,y+26);ctx.lineTo(x+3,y+26);ctx.fill()}
+  if(kind=='hill'){ctx.fillStyle='#7d8a48';ctx.beginPath();ctx.arc(x+15,y+24,12,Math.PI,0);ctx.fill()}}
+ ctx.textAlign='center';ctx.textBaseline='middle';
+ for(const o of nearby()){if(isFoe(o)&&Date.now()-o.dead<300000)continue;const x=sx(o.px??o.x),y=sy(o.py??o.y);
+  if(isFoe(o)){ctx.strokeStyle='#7a2e3b88';ctx.beginPath();ctx.arc(x,y,25*S,0,7);ctx.stroke()}
+  ctx.font='28px serif';ctx.fillText({Goblin:'👺',Wolf:'🐺',Skeleton:'💀',Chest:'🎁',Tavern:'🏠'}[o.type],x,y)}
+ ctx.fillStyle=hero?hero.colour:'#7a2e3b';ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.arc(w/2,h/2,10,0,7);ctx.fill();ctx.stroke();ctx.lineWidth=1}
+
+cv.onclick=e=>{if(busy)return;const r=cv.getBoundingClientRect(),x=pos.x+(e.clientX-r.left-r.width/2)/S,y=pos.y-(e.clientY-r.top-r.height/2)/S;
+ const hit=nearby().find(o=>Math.hypot(x-(o.px??o.x),y-(o.py??o.y))<8);
+ if(hit&&tap(hit))return;if(!gps)target={x,y};else say('Walk closer to reach it.')};
+$('gpsBtn').onclick=()=>{
+ if(!navigator.geolocation)return say('This browser has no GPS. Keep using tap to walk.');
+ say('Finding you…');
+ navigator.geolocation.watchPosition(p=>{const c=p.coords;if(!origin){origin=Math.cos(Math.round(c.latitude)*Math.PI/180);pos={x:c.longitude*111320*origin,y:c.latitude*110540}}
+  gps=true;target={x:c.longitude*111320*origin,y:c.latitude*110540};$('gpsBtn').disabled=true;say(`GPS on, accurate to ${Math.round(c.accuracy)} m. Watch your surroundings.`)},
+  ()=>say('GPS is blocked or unavailable. Open this file from an HTTPS site and allow location.'),{enableHighAccuracy:true})};
+$('heroBtn').onclick=()=>{if(!busy&&hero)sheet()};
+let last=performance.now();
+function loop(now){const dt=Math.min(.1,(now-last)/1000);last=now;if(!busy)update(dt);draw();requestAnimationFrame(loop)}
+if(hero)close();else create();
+requestAnimationFrame(loop);
+</script></body></html>
